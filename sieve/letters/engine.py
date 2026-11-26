@@ -36,10 +36,12 @@ class LettersEngine(Engine):
     latency = ("In-process wall time of one request, CUDA-synchronized: tokenisation, the backbone pass(es) under attention "
                "rule A and the letter readout; excludes model loading. Eager PyTorch.")
 
-    def __init__(self, model, device="cuda", dtype="bfloat16", max_tokens=None, budget_tokens=16384, **options):
+    def __init__(self, model, device="cuda", dtype="bfloat16", max_tokens=None, budget_tokens=16384, devices=None,
+                 **options):
         super().__init__(model=model, device=device, dtype=dtype, max_tokens=max_tokens, budget_tokens=budget_tokens, **options)
         path = resolve(model)
-        self.m = LetterModel.load(path, device=device, dtype=getattr(torch, dtype),
+        devs = [d for d in str(devices).split(",") if d] if devices else None    # e.g. "cuda:0,cuda:1"
+        self.m = LetterModel.load(path, device=devs[0] if devs else device, devices=devs, dtype=getattr(torch, dtype),
                                   max_tokens=int(max_tokens) if max_tokens else None)
         self.budget = int(budget_tokens)
         self.provenance = {"model": os.path.basename(model.rstrip("/")), "source": model, "temperature": self.m.temperature,

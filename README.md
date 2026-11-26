@@ -60,6 +60,7 @@ decide(m,
 
 | Model | Backbone | Design | Full score | Public score | GPU memory (bf16) | Weights |
 |---|---|---|--:|--:|--:|---|
+| Sieve-31B-v4 | [Gemma-4-31B-it](https://huggingface.co/google/gemma-4-31B-it) | letter readout | – | [72.01](https://huggingface.co/datasets/sthanika-ai/Sieve-31B-v4-decision-index-results) † | 58 GiB | [`sthanika-ai/Sieve-31B-v4`](https://huggingface.co/sthanika-ai/Sieve-31B-v4) |
 | Sieve-31B-v3 | [Gemma-4-31B-it](https://huggingface.co/google/gemma-4-31B-it) | letter readout | **71.10** | [71.68](https://huggingface.co/datasets/sthanika-ai/Sieve-31B-v3-decision-index-results) | 58 GiB | [`sthanika-ai/Sieve-31B-v3`](https://huggingface.co/sthanika-ai/Sieve-31B-v3) |
 | Sieve-31B-v2 | [Gemma-4-31B-it](https://huggingface.co/google/gemma-4-31B-it) | answer slots | – | [69.97](https://huggingface.co/datasets/sthanika-ai/Sieve-31B-v2-decision-index-results) † | 84 GB | [`sthanika-ai/Sieve-31B-v2`](https://huggingface.co/sthanika-ai/Sieve-31B-v2) |
 | Sieve-31B | [Gemma-4-31B-it](https://huggingface.co/google/gemma-4-31B-it) | answer slots | 64.25 ‡ | [62.52](https://huggingface.co/datasets/sthanika-ai/Sieve-31B-decision-index-results) | 83 GB | [`sthanika-ai/Sieve-31B`](https://huggingface.co/sthanika-ai/Sieve-31B) |
@@ -76,7 +77,7 @@ decide(m,
 
 Scores are from the [Decision Index leaderboard](https://huggingface.co/spaces/multimodalart/jev-decision-index), edition 0.4.1 (2026-10-28); each Public score links to the full results. † Our own run of the public suite; not on the leaderboard yet. ‡ Replaced on the leaderboard by its successor; last score shown (Sieve-31B: 0.4.1 of 2026-10-26; Sieve-27B and Sieve-2B-v2: 0.3.2 of 2026-10-14).
 
-Sieve-31B-v3 runs shorter requests on an 80 GB GPU and every public Decision Index request on a 96 GB GPU (the serving benchmark's peak was 81.4 GiB allocated, over 352 public requests including the largest by the kit's size estimate). Sieve-31B-v2 and Sieve-31B need a 96 GB GPU, or two GPUs with `split`.
+Sieve-31B-v4 and Sieve-31B-v3 have the same architecture and size. They run shorter requests on an 80 GB GPU and every public Decision Index request on a 96 GB GPU (Sieve-31B-v3's serving benchmark peaked at 81.4 GiB allocated, over 352 public requests including the largest by the kit's size estimate), or on several smaller GPUs with `devices` (our own runs use two to four 40 GB A100s). Sieve-31B-v2 and Sieve-31B need a 96 GB GPU, or two GPUs with `split`.
 
 **Sieve-9B-v3** can also be used through the [Sieve One API](https://dashboard.sieve.one/), as model ID `sieve-9b-v3`. It has been submitted to the Decision Index ([apolinario/decision-index#411](https://github.com/apolinario/decision-index/pull/411)); its public run is linked in the table.
 
@@ -114,7 +115,8 @@ answers = decide(m, state, questions)
 | `device` | `"cuda"` (default), or a GPU such as `"cuda:1"`. |
 | `temperature` | Overrides the calibrated temperatures; `1.0` gives raw probabilities. At least 0.001. Pointer-head models also take it per call in `decide`. |
 | `split` | Sieve-31B-v2 and Sieve-31B on two GPUs, e.g. `split='{"0": "40GiB", "1": "40GiB"}'`. |
-| `max_tokens` | Letter-readout models (Sieve-31B-v3, Sieve-9B-v3): refuse prompts longer than this. There is no limit by default. |
+| `devices` | Letter-readout models (Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3) on several GPUs, e.g. `devices="cuda:0,cuda:1"`: the decoder layers are split in order, about equal weight per GPU, and the answers come back on the first. Needs `accelerate`. |
+| `max_tokens` | Letter-readout models (Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3): refuse prompts longer than this. There is no limit by default. |
 
 `state` is text, a JSON object or a list. A request a model cannot answer raises `ValueError`; nothing is ever truncated.
 
@@ -129,7 +131,7 @@ answers = decide(m, state, questions)
 - Every question needs non-empty `instructions`; a bare number is read as its text.
 - `confidence` runs from 0 (no preference) to 1 (certain). All numbers are rounded to 4 decimals.
 - The option-fork models (Sieve-2B-v2, Sieve-2B, Sieve-0.8B) do not answer `score`, and refuse two options with the same text.
-- Sieve-31B-v3, Sieve-9B-v3, Sieve-27B-v2 and Sieve-2B-v3 answer `score`, but were trained on `choice` and `noul` questions only.
+- Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3, Sieve-27B-v2 and Sieve-2B-v3 answer `score`, but were trained on `choice` and `noul` questions only.
 
 ### Token limits
 
@@ -140,6 +142,7 @@ answers = decide(m, state, questions)
 | Sieve-2B-v2, Sieve-2B, Sieve-0.8B | 32,768 tokens for the state, the question and the longest option |
 | Sieve-4B | 32,768 tokens for the state and the longest question; 65,536 per request |
 | Sieve-31B-v2, Sieve-31B | 32,768 tokens per question's prompt |
+| Sieve-31B-v4 | No limit by default (set one with `max_tokens`). Trained on prompts of up to 16,384 tokens. |
 | Sieve-31B-v3 | No limit by default (set one with `max_tokens`). Trained on prompts of up to 16,384 tokens; public Decision Index prompts of over 69,000 tokens ran on one 96 GB GPU. |
 | Sieve-9B-v3 | No limit by default (set one with `max_tokens`). Trained on prompts of up to 16,384 tokens; every public Decision Index request, up to about 54,000 tokens, ran on one 40 GB A100. |
 
@@ -160,6 +163,7 @@ curl -s localhost:8020/v1/decide -H 'content-type: application/json' -d '{"state
 
 - `--model` takes any Sieve model; `--host` and `--port` set the address (default `127.0.0.1:8020`).
 - Pointer-head models cache the last 8 states of 64 tokens or more, and `--graphs` replays short requests as CUDA graphs.
+- `--devices cuda:0,cuda:1` splits a letter-readout model (Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3) over several GPUs, as the `devices` option above.
 - Sieve-4B also has its own server with a state cache: `python -m sieve.codes.server --ckpt sthanika-ai/Sieve-4B --port 8123` (`/v1/systemone`, same rules and answers).
 
 ## Evaluation
@@ -180,7 +184,7 @@ python -m decision_index run --engine sieve.decision_index_engine:SieveEngine --
 | Pointer head | Sieve-27B-v2, Sieve-27B, Sieve-9B-v2, Sieve-9B, Sieve-2B-v3 | A pointer head scores the end of each option against the decision point; each question runs from the state's cache. |
 | Option fork | Sieve-2B-v2, Sieve-2B, Sieve-0.8B | Each option is scored as its own continuation of the encoded state and question, so option order cannot matter. |
 | Option codes | Sieve-4B | The options are listed under codes and a 255-way head reads the decision point. |
-| Letter readout | Sieve-31B-v3, Sieve-9B-v3 | The model's own output logits for the option letters, read at an answer slot per question, on Gemma 4 or Qwen3.5 backbones; a long state shared by several questions is computed once. |
+| Letter readout | Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3 | The model's own output logits for the option letters, read at an answer slot per question, on Gemma 4 or Qwen3.5 backbones; a long state shared by several questions is computed once. |
 | Answer slots | Sieve-31B-v2, Sieve-31B | Each question in the chat template, scored at an answer slot by the output rows of the option labels. |
 
 Only the text part of each backbone runs, so no model can produce text. Every design, its attention rules and its calibration are described in [`docs/architecture.md`](docs/architecture.md).

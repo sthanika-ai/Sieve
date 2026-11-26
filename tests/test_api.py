@@ -656,3 +656,37 @@ def test_server_reports_design():
     srv.model_id, srv.base, srv.graphed, srv.size, srv.hits, srv.misses, srv.cache = "m", "b", None, 8, 0, 0, {}
     srv.m = types.SimpleNamespace(device="cpu", head=types.SimpleNamespace(temperature=1.0), temperatures=None)
     assert srv.info()["design"] == "pointer"
+
+
+@pytest.mark.parametrize("family", ["fork", "codes", "slots", "letters"])
+def test_serve_loads_every_design_as_before_without_devices(family, monkeypatch):
+    """sieve-serve without --devices calls load_sieve exactly as before for every design that goes through it."""
+    import sys
+    import types
+    import sieve.load as L
+    from sieve import serve
+    calls = []
+    monkeypatch.setattr(L, "family_of", lambda m: family)
+    monkeypatch.setattr(L, "load_sieve", lambda m, **kw: calls.append((m, kw)) or object())
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *a, **k: None))
+    monkeypatch.setattr(sys, "argv", ["sieve-serve", "--model", "some/model"])
+    serve.main()
+    assert calls == [("some/model", {"base": None, "merge": True})]
+
+
+def test_serve_devices_for_letters_only(monkeypatch):
+    import sys
+    import types
+    import sieve.load as L
+    from sieve import serve
+    calls = []
+    monkeypatch.setattr(L, "load_sieve", lambda m, **kw: calls.append((m, kw)) or object())
+    monkeypatch.setitem(sys.modules, "uvicorn", types.SimpleNamespace(run=lambda *a, **k: None))
+    monkeypatch.setattr(L, "family_of", lambda m: "letters")
+    monkeypatch.setattr(sys, "argv", ["sieve-serve", "--model", "m", "--devices", "cuda:0,cuda:1"])
+    serve.main()
+    assert calls == [("m", {"base": None, "merge": True, "devices": "cuda:0,cuda:1"})]
+    for family in ("pointer", "fork", "codes", "slots"):
+        monkeypatch.setattr(L, "family_of", lambda m, f=family: f)
+        with pytest.raises(SystemExit):
+            serve.main()

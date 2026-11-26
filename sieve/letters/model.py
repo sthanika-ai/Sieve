@@ -1,4 +1,4 @@
-"""Serving engine of a letter-readout model (Gemma 4, e.g. Sieve-31B-v3, or Qwen3.5): the model's own LM-head logits of
+"""Serving engine of a letter-readout model (Gemma 4, e.g. Sieve-31B-v4, or Qwen3.5): the model's own LM-head logits of
 the option labels at the answer slot ("Answer: (" on Gemma 4, final logit softcap included; "Answer:" on Qwen3.5), over
 sieve.letters' renderer, the one the trainer uses.
 
@@ -165,11 +165,52 @@ class LetterModel:
                 raise ValueError(f"the model was trained with another letter format ({bad}); sieve.letters.format differs")
 
     # ------------------------------------------------------------------ loading
+    @staticmethod
+    def split_map(src, devices, dtype=torch.bfloat16):
+        """device_map for a model split over several GPUs (a 31B in bf16 does not fit one 40 GB card): the decoder layers
+        in order, about equal weight per device; everything else (embeddings, the tied LM head, the vision tower, the
+        final norm) on devices[0], so the last hidden state and the label logits come back on devices[0]."""
+        from accelerate import init_empty_weights
+        from transformers import AutoConfig, AutoModelForCausalLM
+        with init_empty_weights():
+            meta = AutoModelForCausalLM.from_config(AutoConfig.from_pretrained(src), dtype=dtype)
+        size = lambda mod: sum(p.numel() * p.element_size() for p in mod.parameters())
+        lm = _backbone(meta)
+        lm_name = next(n for n, mod in meta.named_modules() if mod is lm)      # e.g. "model.language_model"
+        dmap = {}
+
+        def place(prefix, mod):                          # every module outside the backbone: devices[0]
+            for n, c in mod.named_children():
+                name = prefix + n
+                if c is lm:
+                    continue
+                if lm_name.startswith(name + "."):
+                    place(name + ".", c)
+                else:
+                    dmap[name] = devices[0]
+        place("", meta)
+        for n, c in lm.named_children():                 # the backbone's embeddings, norm, rotary: devices[0]
+            if n != "layers":
+                dmap[f"{lm_name}.{n}"] = devices[0]
+        rest = sum(size(meta.get_submodule(n)) for n in dmap)
+        layers = list(lm.layers)
+        per = (rest + sum(size(l) for l in layers)) / len(devices)
+        d, used = 0, rest
+        for i, l in enumerate(layers):                   # layers in order; next device once this one holds its share
+            if d < len(devices) - 1 and used + size(l) / 2 > per * (d + 1):
+                d += 1
+            dmap[f"{lm_name}.layers.{i}"] = devices[d]
+            used += size(l)
+        return dmap
+
     @classmethod
-    def load(cls, path=None, *, base=None, mix=None, attention=None, device="cuda", dtype=torch.bfloat16, **kw):
+    def load(cls, path=None, *, base=None, mix=None, attention=None, device="cuda", dtype=torch.bfloat16, devices=None,
+             **kw):
         """path: a release folder (head.pt readout "letters"), a trainer snapshot (snapshot.json) or a base model.
         mix: [(snapshot folder or "base", weight)] built on top of base (or the first snapshot's base); attention:
-        required for a base model, else read from head.pt / snapshot.json (an explicit value must agree)."""
+        required for a base model, else read from head.pt / snapshot.json (an explicit value must agree).
+        devices: several GPUs (e.g. ["cuda:0", "cuda:1"]) to split a release's decoder layers over (needs accelerate);
+        the answers come back on devices[0]."""
         from transformers import AutoModelForCausalLM, AutoTokenizer
         meta, snaps = {}, []
         if mix:
@@ -201,10 +242,15 @@ class LetterModel:
         tok = AutoTokenizer.from_pretrained(src)
         # a release (no mix) loads straight onto its GPU: several engines on one machine never hold a CPU copy each
         direct = {"device_map": {"": device}} if not mix and str(device).startswith("cuda") else {}
+        if devices and len(devices) > 1:                        # a release split layer-wise over several GPUs
+            if mix:
+                raise ValueError("devices splits a release folder, not a mix of snapshots")
+            direct, device = {"device_map": cls.split_map(src, list(devices), dtype)}, devices[0]
         full = AutoModelForCausalLM.from_pretrained(src, dtype=dtype, attn_implementation="sdpa", **direct)
         if mix:
             mix_into(_backbone(full), mix)
-        full.to(device)
+        if not (devices and len(devices) > 1):
+            full.to(device)
         meta.setdefault("global_attention", attention)
         return cls(full, tok, attention, meta, device=device, **kw)
 

@@ -182,14 +182,19 @@ def main():
     ap.add_argument("--graphs", action="store_true", help="replay short requests as CUDA graphs")
     ap.add_argument("--graph-tokens", type=int, default=0,
                     help="largest questions x branch tokens replayed as a graph (0 = 1024 for hybrid backbones, else 512)")
+    ap.add_argument("--devices", default=None,
+                    help="letter-readout models: split the layers over these GPUs, e.g. cuda:0,cuda:1 (needs accelerate)")
     a = ap.parse_args()
 
     from .load import family_of, load_pointer, load_sieve
     family = family_of(a.model)
+    if a.devices and family != "letters":
+        ap.error(f"--devices applies to letter-readout models only, not {a.model} ({family})")
     if family != "pointer":
         if a.graphs or a.graph_tokens:
             print(f"--graphs / --graph-tokens apply to pointer-head models only; ignored for {a.model} ({family})", flush=True)
-        app.state.server = AnyServer(load_sieve(a.model, base=a.base, merge=not a.no_merge), a.model, family)
+        extra = {"devices": a.devices} if a.devices else {}
+        app.state.server = AnyServer(load_sieve(a.model, base=a.base, merge=not a.no_merge, **extra), a.model, family)
         print(f"serving {a.model} ({family}) on {a.host}:{a.port}", flush=True)
         import uvicorn
         uvicorn.run(app, host=a.host, port=a.port)

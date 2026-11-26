@@ -57,6 +57,15 @@ class SegMask:
                 ok &= (qp - kp) < self.window
         return (ok | ((qs < 0) & (ks == 0)))[:, None]
 
+    def to(self, device):
+        """This mask on another device (a model split over GPUs: accelerate moves tensors between layers, not this
+        object); one copy per device, kept."""
+        on = self.__dict__.setdefault("_on", {})
+        if device not in on:
+            on[device] = SegMask(self.q_seg.to(device), self.q_pos.to(device), self.k_seg.to(device),
+                                 self.k_pos.to(device), window=self.window, bidir=self.bidir)
+        return on[device]
+
 
 def sdpa_segmask(query, key, value, spec, dropout, scale):
     """Attention under a SegMask: one call for a short pass; queries in blocks of ATTN_BLOCK, each against only the
@@ -117,6 +126,8 @@ def sdpa_sieve(module, query, key, value, attention_mask, dropout=0.0, scaling=N
         key, value = torch.cat([pk, key], 2), torch.cat([pv, value], 2)
     n = getattr(module, "num_key_value_groups", 1)
     key, value = repeat_kv(key, n).contiguous(), repeat_kv(value, n).contiguous()
+    if isinstance(attention_mask, SegMask) and attention_mask.q_seg.device != query.device:
+        attention_mask = attention_mask.to(query.device)
     if isinstance(attention_mask, SegMask):
         assert attention_mask.k_seg.shape[1] == key.shape[2], (attention_mask.k_seg.shape, key.shape)
         out = sdpa_segmask(query, key, value, attention_mask, dropout, scaling)

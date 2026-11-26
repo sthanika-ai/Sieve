@@ -264,3 +264,26 @@ def test_qwen_state_once_matches_rows(qwen_tiny, monkeypatch, attention):
                 assert x.shape == y.shape and torch.allclose(x, y, atol=1e-6, rtol=0), (x, y)
     assert not any(getattr(mod, "sieve_capture", None) is not None or getattr(mod, "sieve_prefix", None) is not None
                    for mod in m.lm.modules())                          # nothing left on the layers
+
+
+def test_split_map_layers_in_order(tiny, tmp_path):
+    """devices: the decoder layers go to the GPUs in order, about equal weight each; everything else on the first."""
+    pytest.importorskip("accelerate")
+    from sieve.letters.model import LetterModel
+    full, _ = tiny
+    cfg = type(full.config)(**{**full.config.to_dict(), "vocab_size": 512})
+    cfg.save_pretrained(tmp_path)
+    dmap = LetterModel.split_map(str(tmp_path), ["cuda:0", "cuda:1"])
+    layers = [v for k, v in dmap.items() if ".layers." in k]
+    assert len(layers) == cfg.num_hidden_layers
+    assert layers == sorted(layers) and set(layers) == {"cuda:0", "cuda:1"}
+    assert all(v == "cuda:0" for k, v in dmap.items() if ".layers." not in k)
+
+
+def test_segmask_to_keeps_one_copy_per_device():
+    from sieve.letters.attention import SegMask
+    seg, pos = torch.zeros(1, 4, dtype=torch.long), torch.arange(4)[None]
+    m = SegMask(seg, pos, seg, pos, window=2, bidir=False)
+    a, b = m.to(torch.device("cpu")), m.to(torch.device("cpu"))
+    assert a is b and a.window == 2 and not a.bidir
+    assert torch.equal(a.dense(), m.dense())

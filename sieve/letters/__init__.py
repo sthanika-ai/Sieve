@@ -1,5 +1,5 @@
 """Letter-readout Sieve models: a full fine-tune of a chat model whose answer is the model's own next-token logits of the
-option labels at the answer slot, with bidirectional attention in the global layers (rule A). Gemma 4 (Sieve-31B-v3,
+option labels at the answer slot, with bidirectional attention in the global layers (rule A). Gemma 4 (Sieve-31B-v4, Sieve-31B-v3,
 slot "Answer: (") and Qwen3.5 (Sieve-9B-v3, slot "Answer:", linear-attention layers causal).
 
     format.py     the prompt renderer shared with the trainer
