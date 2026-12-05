@@ -18,6 +18,9 @@ Loads a release folder (save_pretrained + head.pt with readout "letters"), a tra
 backbone shards, on top of its base) or a base model; averages and blends of snapshots are built in memory (mix).
 Requests are never truncated: one longer than max_tokens is reported as unsupported.
 
+double_pass (Qwen3.5 only, sieve.letters.loop): blocks of middle layers run twice in each forward pass, damped;
+inference only, off by default.
+
 Serving tests (never trained): reads=2 reads a request of at most reread_max tokens twice (sieve.letters.twice, each
 question one block); orders=2 averages the log-probabilities of the served option order and the order rotated by n // 2
 (choice questions whose options may be permuted)."""
@@ -156,6 +159,7 @@ class LetterModel:
         self.temperatures = self.meta.get("temperatures")
         self.max_tokens, self.pack_tokens = max_tokens, pack_tokens or self.PACK_TOKENS
         self.policy = {"reads": 1, "reread_max": 3000, "orders": 1, **(self.meta.get("serving") or {})}
+        self.double_pass = None                          # blocks run twice (sieve.letters.loop), or None
         self.pad_id = tok.pad_token_id or 0
         fmt_saved = self.meta.get("format")
         if fmt_saved:                                           # the renderer must be the one the model was trained with
@@ -205,12 +209,13 @@ class LetterModel:
 
     @classmethod
     def load(cls, path=None, *, base=None, mix=None, attention=None, device="cuda", dtype=torch.bfloat16, devices=None,
-             **kw):
+             double_pass=None, **kw):
         """path: a release folder (head.pt readout "letters"), a trainer snapshot (snapshot.json) or a base model.
         mix: [(snapshot folder or "base", weight)] built on top of base (or the first snapshot's base); attention:
         required for a base model, else read from head.pt / snapshot.json (an explicit value must agree).
         devices: several GPUs (e.g. ["cuda:0", "cuda:1"]) to split a release's decoder layers over (needs accelerate);
-        the answers come back on devices[0]."""
+        the answers come back on devices[0]. double_pass: True (the default blocks of a 32-layer Qwen3.5 model, 12-17 and
+        18-23) or a layer spec such as "12-17,18-23": those blocks run twice in each pass (sieve.letters.loop)."""
         from transformers import AutoModelForCausalLM, AutoTokenizer
         meta, snaps = {}, []
         if mix:
@@ -252,7 +257,11 @@ class LetterModel:
         if not (devices and len(devices) > 1):
             full.to(device)
         meta.setdefault("global_attention", attention)
-        return cls(full, tok, attention, meta, device=device, **kw)
+        m = cls(full, tok, attention, meta, device=device, **kw)
+        if double_pass is not None and double_pass is not False:
+            from .loop import attach
+            attach(m, double_pass)
+        return m
 
     # ------------------------------------------------------------------ requests -> units
     def encode(self, state, questions):

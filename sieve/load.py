@@ -10,7 +10,7 @@ Sieve models come in five designs, told apart by their files:
     slots    adapter_config.json on Gemma-4-31B-it, no head
                                         Sieve-31B-v2, Sieve-31B             (sieve.slots)
     letters  a full model (config.json + safetensors) and head.pt with readout "letters", no adapter
-                                        Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3
+                                        Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v4, Sieve-9B-v3
                                                                             (sieve.letters)
 
 load_sieve and decide work with all of them.
@@ -221,7 +221,9 @@ def load_sieve(path_or_repo, base=None, base_revision=None, device="cuda", dtype
     overrides any model's calibrated temperatures (1.0 gives raw probabilities). Other options go to the model's own
     loader: prefix_cache_gb for Sieve-4B; revision for the option-fork models; split, max_tokens and fwd_tokens for
     Sieve-31B, whose base and base_revision are its backbone; max_tokens, budget_tokens and devices (several GPUs to
-    split the layers over, e.g. "cuda:0,cuda:1") for the letter-readout models (Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v3).
+    split the layers over, e.g. "cuda:0,cuda:1") for the letter-readout models (Sieve-31B-v4, Sieve-31B-v3, Sieve-9B-v4,
+    Sieve-9B-v3); double_pass (True, or blocks such as "12-17,18-23": middle layers run twice per pass) for the
+    letter-readout models on Qwen3.5 (Sieve-9B-v4, Sieve-9B-v3).
     """
     check_temperature(temperature)
     family = family_of(path_or_repo)

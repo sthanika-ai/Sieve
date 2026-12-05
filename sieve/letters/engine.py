@@ -37,16 +37,19 @@ class LettersEngine(Engine):
                "rule A and the letter readout; excludes model loading. Eager PyTorch.")
 
     def __init__(self, model, device="cuda", dtype="bfloat16", max_tokens=None, budget_tokens=16384, devices=None,
-                 **options):
-        super().__init__(model=model, device=device, dtype=dtype, max_tokens=max_tokens, budget_tokens=budget_tokens, **options)
+                 double_pass=None, **options):
+        super().__init__(model=model, device=device, dtype=dtype, max_tokens=max_tokens, budget_tokens=budget_tokens,
+                         double_pass=double_pass, **options)
         path = resolve(model)
         devs = [d for d in str(devices).split(",") if d] if devices else None    # e.g. "cuda:0,cuda:1"
         self.m = LetterModel.load(path, device=devs[0] if devs else device, devices=devs, dtype=getattr(torch, dtype),
-                                  max_tokens=int(max_tokens) if max_tokens else None)
+                                  max_tokens=int(max_tokens) if max_tokens else None, double_pass=double_pass)
         self.budget = int(budget_tokens)
         self.provenance = {"model": os.path.basename(model.rstrip("/")), "source": model, "temperature": self.m.temperature,
                            "global_attention": "bidirectional (rule A)" if self.m.bidir else "causal",
                            "serving": self.m.policy}
+        if self.m.double_pass:
+            self.provenance["double_pass"] = ",".join(f"{a}-{b}" for a, b in self.m.double_pass)
         if self.m.temperatures:
             self.provenance["temperatures"] = self.m.temperatures
         p = os.path.join(path, "head.pt")

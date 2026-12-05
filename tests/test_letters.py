@@ -287,3 +287,77 @@ def test_segmask_to_keeps_one_copy_per_device():
     a, b = m.to(torch.device("cpu")), m.to(torch.device("cpu"))
     assert a is b and a.window == 2 and not a.bidir
     assert torch.equal(a.dense(), m.dense())
+
+
+# ------------------------------------------------------------------------------------------------------ double pass
+def test_double_pass_blocks():
+    from sieve.letters.loop import blocks_of
+    assert blocks_of(True, 32) == blocks_of("on", 32) == blocks_of("12-17,18-23", 32) == [(12, 17), (18, 23)]
+    assert blocks_of("18-23, 12-17", 32) == [(12, 17), (18, 23)] and blocks_of("5", 32) == [(5, 5)]
+    for off in (None, False, "", "0", "off", "false"):
+        assert blocks_of(off, 32) is None
+    for bad in ("12-17,17-23", "30-32", "-1-3"):
+        with pytest.raises(ValueError):
+            blocks_of(bad, 32)
+    with pytest.raises(ValueError):
+        blocks_of(True, 4)                                             # no default blocks for this depth
+
+
+def _double(full, tok, attention, spec):
+    import copy
+    from sieve.letters.loop import attach
+    from sieve.letters.model import LetterModel
+    m = LetterModel(copy.deepcopy(full), tok, attention, device="cpu")   # the fixture's model stays as it is
+    assert attach(m, spec) == m.double_pass
+    return m
+
+
+@pytest.mark.parametrize("attention", ["bidirectional", "causal"])
+def test_qwen_double_pass_state_once_matches_rows(qwen_tiny, monkeypatch, attention):
+    """Double pass: with block 0 run once (every repeated layer run with its own cache), each question gets what its
+    own row gives, for both option orders; and the double pass does change the answers' logits."""
+    from sieve.letters.model import LetterModel
+    full, tok = qwen_tiny
+    plain = LetterModel(full, tok, attention, device="cpu")
+    plain.PREFIX_MIN = 0
+    base = _logits(plain, orders=1)
+    for spec in ("1-2", "0-0,2-3"):
+        m = _double(full, tok, attention, spec)
+        calls, orig = [], m.state_once_rows
+        monkeypatch.setattr(m, "state_once_rows", lambda b0, sets: calls.append(len(sets)) or orig(b0, sets))
+        m.PREFIX_MIN = 0                                                # one row per question
+        rows1, rows2 = _logits(m, orders=1), _logits(m, orders=2)
+        assert calls == []
+        assert not all(torch.allclose(x, y) for x, y in zip(rows1, base))   # the blocks did run again
+        m.PREFIX_MIN = 1                                                # the state once, the questions as rows after it
+        once1, once2 = _logits(m, orders=1), _logits(m, orders=2)
+        assert calls == [1, 2]
+        for a, b in ((rows1, once1), (rows2, once2)):
+            assert len(a) == len(b) == 3
+            for x, y in zip(a, b):
+                assert x.shape == y.shape and torch.allclose(x, y, atol=1e-6, rtol=0), (spec, x, y)
+        assert not any(getattr(mod, "sieve_capture", None) is not None or getattr(mod, "sieve_prefix", None) is not None
+                       for mod in m.lm.modules())                      # nothing left on the layers
+
+
+def test_qwen_double_pass_one_pass_is_the_model(qwen_tiny):
+    """With one pass per block the wrapped layers compute exactly the plain model."""
+    from sieve.letters.model import LetterModel
+    full, tok = qwen_tiny
+    plain = LetterModel(full, tok, "bidirectional", device="cpu")
+    m = _double(full, tok, "bidirectional", "1-2")
+    m.lm.layers[0].ctx.passes = 1
+    for pm in (0, 1):
+        plain.PREFIX_MIN = m.PREFIX_MIN = pm
+        for x, y in zip(_logits(plain, orders=1), _logits(m, orders=1)):
+            assert torch.equal(x, y)
+
+
+def test_double_pass_refused_where_not_implemented(tiny):
+    from sieve.letters.loop import attach
+    from sieve.letters.model import LetterModel
+    full, tok = tiny
+    m = LetterModel(full, tok, "bidirectional", device="cpu")         # Gemma 4: no double pass
+    with pytest.raises(ValueError):
+        attach(m, "1-2")
+    assert m.double_pass is None and not any(type(l).__name__ == "LoopLayer" for l in m.lm.layers)

@@ -159,7 +159,11 @@ class AnyServer:
         return {"answers": answers, "usage": {"questions": len(req.questions)}, "latency_ms": round(dt, 1)}
 
     def info(self):
-        return {"model": self.model_id, "design": self.family}
+        d = {"model": self.model_id, "design": self.family}
+        blocks = getattr(getattr(self.m, "m", None), "double_pass", None)
+        if blocks:
+            d["double_pass"] = ",".join(f"{a}-{b}" for a, b in blocks)
+        return d
 
 
 @app.post("/v1/decide")
@@ -184,16 +188,23 @@ def main():
                     help="largest questions x branch tokens replayed as a graph (0 = 1024 for hybrid backbones, else 512)")
     ap.add_argument("--devices", default=None,
                     help="letter-readout models: split the layers over these GPUs, e.g. cuda:0,cuda:1 (needs accelerate)")
+    ap.add_argument("--double-pass", nargs="?", const="on", default=None, metavar="BLOCKS",
+                    help="letter-readout models on Qwen3.5 (Sieve-9B-v4): run middle layers twice per pass; alone, the "
+                         "model's default blocks (12-17,18-23 for 32 layers), or blocks such as 12-17,18-23")
     a = ap.parse_args()
 
     from .load import family_of, load_pointer, load_sieve
     family = family_of(a.model)
     if a.devices and family != "letters":
         ap.error(f"--devices applies to letter-readout models only, not {a.model} ({family})")
+    if a.double_pass and family != "letters":
+        ap.error(f"--double-pass applies to letter-readout models only, not {a.model} ({family})")
     if family != "pointer":
         if a.graphs or a.graph_tokens:
             print(f"--graphs / --graph-tokens apply to pointer-head models only; ignored for {a.model} ({family})", flush=True)
         extra = {"devices": a.devices} if a.devices else {}
+        if a.double_pass:
+            extra["double_pass"] = a.double_pass
         app.state.server = AnyServer(load_sieve(a.model, base=a.base, merge=not a.no_merge, **extra), a.model, family)
         print(f"serving {a.model} ({family}) on {a.host}:{a.port}", flush=True)
         import uvicorn
